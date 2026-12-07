@@ -1,0 +1,10 @@
+# SwiftPM & Build outputs
+.build/
+.swiftpm/
+build/
+*.xcodeproj
+*.xcworkspace
+
+# macOS system files
+.DS_Store
+._*
