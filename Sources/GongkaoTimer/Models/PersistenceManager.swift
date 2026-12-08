@@ -26,10 +26,20 @@ final class PersistenceManager: ObservableObject {
     }
 
     func loadAll() {
-        // Load Records
+        // Load Records (and backfill subModule for legacy moduleDrill records)
         if let data = try? Data(contentsOf: recordsURL),
-           let decoded = try? JSONDecoder.iso8601.decode([StudyRecord].self, from: data) {
+           var decoded = try? JSONDecoder.iso8601.decode([StudyRecord].self, from: data) {
+            var migratedRecords = false
+            for idx in decoded.indices {
+                if decoded[idx].mode == .moduleDrill && decoded[idx].effectiveSubModule == nil {
+                    decoded[idx].subModule = decoded[idx].category.inferSubModule(from: decoded[idx].title)
+                    migratedRecords = true
+                }
+            }
             self.records = decoded.sorted { $0.date > $1.date }
+            if migratedRecords {
+                saveRecords()
+            }
         } else {
             self.records = []
         }
@@ -133,7 +143,7 @@ final class PersistenceManager: ObservableObject {
         dateFmt.dateFormat = "yyyy-MM-dd HH:mm"
 
         var lines: [String] = []
-        lines.append("日期,模式,分类,练习名称,计时方式,目标时长(分钟),实际耗时(分钟),是否超时,总题数,答对题数,正确率(%),单题均时(秒),分段明细,备注")
+        lines.append("日期,模式,大模块,子模块,练习名称,计时方式,目标时长(分钟),实际耗时(分钟),是否超时,总题数,答对题数,正确率(%),单题均时(秒),分段明细,备注")
 
         for r in records {
             let dateStr = dateFmt.string(from: r.date)
@@ -149,6 +159,7 @@ final class PersistenceManager: ObservableObject {
                 dateStr,
                 r.mode.rawValue,
                 r.category.rawValue,
+                r.effectiveSubModule ?? "",
                 r.title,
                 r.direction.rawValue,
                 targetMin,

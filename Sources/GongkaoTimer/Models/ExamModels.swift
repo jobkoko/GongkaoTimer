@@ -64,6 +64,97 @@ enum ModuleCategory: String, Codable, CaseIterable, Identifiable {
         case .custom: return "自定义"
         }
     }
+
+    /// Sub-modules available for each module category
+    var subModules: [String] {
+        switch self {
+        case .yanyu:
+            return ["综合", "选词填空", "片段阅读", "语句表达", "篇章阅读"]
+        case .panduan:
+            return ["综合", "图形推理", "定义判断", "类比推理", "逻辑判断"]
+        case .ziliao:
+            return ["综合套练", "基期与现期", "增长率", "增长量", "比重问题", "平均数与倍数"]
+        case .shuliang:
+            return ["综合", "工程与行程", "经济利润", "排列组合与概率", "几何问题", "容斥与最值", "和差倍比"]
+        case .changshi:
+            return ["综合", "政治理论", "法律常识", "时政热点", "历史人文", "科技地理", "经济管理"]
+        case .shenlunDrill:
+            return ["综合", "归纳概括", "综合分析", "提出对策", "应用文写作", "大作文"]
+        case .xingcePaper:
+            return ["国考真题", "省考真题", "模拟套卷"]
+        case .shenlunPaper:
+            return ["国考真题", "省考真题", "模拟套卷"]
+        case .custom:
+            return ["综合"]
+        }
+    }
+
+    var defaultSubModule: String {
+        subModules.first ?? "综合"
+    }
+
+    /// Standard quick-pick question counts for module wheel picker
+    var recommendedQuestionCounts: [Int] {
+        switch self {
+        case .shenlunDrill:
+            return [1, 2, 3, 4, 5]
+        case .shuliang:
+            return [5, 10, 15, 20, 25, 30]
+        default:
+            return [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60]
+        }
+    }
+
+    /// Infer sub-module from legacy record title (for seamless data migration)
+    func inferSubModule(from title: String) -> String {
+        let t = title.lowercased()
+        switch self {
+        case .yanyu:
+            if t.contains("选词") || t.contains("逻辑填空") || t.contains("填空") { return "选词填空" }
+            if t.contains("片段") || t.contains("主旨") || t.contains("意图") || t.contains("细节") { return "片段阅读" }
+            if t.contains("语句") || t.contains("排序") || t.contains("接语") { return "语句表达" }
+            if t.contains("篇章") { return "篇章阅读" }
+            return "综合"
+        case .panduan:
+            if t.contains("图推") || t.contains("图形") { return "图形推理" }
+            if t.contains("定义") { return "定义判断" }
+            if t.contains("类比") { return "类比推理" }
+            if t.contains("逻辑") || t.contains("削弱") || t.contains("加强") || t.contains("翻译") { return "逻辑判断" }
+            return "综合"
+        case .ziliao:
+            if t.contains("基期") || t.contains("现期") { return "基期与现期" }
+            if t.contains("增长率") || t.contains("增速") { return "增长率" }
+            if t.contains("增长量") { return "增长量" }
+            if t.contains("比重") { return "比重问题" }
+            if t.contains("平均") || t.contains("倍数") { return "平均数与倍数" }
+            return "综合套练"
+        case .shuliang:
+            if t.contains("工程") || t.contains("行程") { return "工程与行程" }
+            if t.contains("经济") || t.contains("利润") { return "经济利润" }
+            if t.contains("排列") || t.contains("组合") || t.contains("概率") { return "排列组合与概率" }
+            if t.contains("几何") { return "几何问题" }
+            if t.contains("容斥") || t.contains("最值") { return "容斥与最值" }
+            if t.contains("和差") || t.contains("倍比") { return "和差倍比" }
+            return "综合"
+        case .changshi:
+            if t.contains("政治") || t.contains("马原") || t.contains("毛中特") { return "政治理论" }
+            if t.contains("法律") || t.contains("法") { return "法律常识" }
+            if t.contains("时政") { return "时政热点" }
+            if t.contains("历史") || t.contains("人文") || t.contains("文史") { return "历史人文" }
+            if t.contains("科技") || t.contains("地理") { return "科技地理" }
+            if t.contains("经济") || t.contains("管理") { return "经济管理" }
+            return "综合"
+        case .shenlunDrill:
+            if t.contains("概括") { return "归纳概括" }
+            if t.contains("分析") { return "综合分析" }
+            if t.contains("对策") { return "提出对策" }
+            if t.contains("应用文") || t.contains("公文") { return "应用文写作" }
+            if t.contains("大作文") || t.contains("作文") { return "大作文" }
+            return "综合"
+        default:
+            return defaultSubModule
+        }
+    }
 }
 
 // MARK: - Exam Segment (套卷分段节奏)
@@ -290,6 +381,7 @@ struct StudyRecord: Identifiable, Codable, Hashable {
     var title: String
     var mode: PracticeMode
     var category: ModuleCategory
+    var subModule: String? = nil
     var direction: TimerCountDirection
     var targetDurationSeconds: TimeInterval
     var actualDurationSeconds: TimeInterval
@@ -297,6 +389,13 @@ struct StudyRecord: Identifiable, Codable, Hashable {
     var correctQuestions: Int?
     var splits: [SplitRecord]
     var note: String
+
+    var effectiveSubModule: String? {
+        guard let sub = subModule?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty else {
+            return nil
+        }
+        return sub
+    }
 
     var accuracy: Double? {
         guard let correct = correctQuestions, totalQuestions > 0 else { return nil }

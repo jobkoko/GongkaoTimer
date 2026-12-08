@@ -6,24 +6,40 @@ struct HistoryStatsView: View {
 
     @State private var modeFilter: PracticeMode? = nil
     @State private var categoryFilter: ModuleCategory? = nil
+    @State private var subModuleFilter: String? = nil
     @State private var searchText: String = ""
     @State private var expandedRecordIDs: Set<UUID> = []
+    @State private var collapsedCategoryStats: Set<ModuleCategory> = []
+    @State private var editingRecord: StudyRecord? = nil
     @State private var exportSuccessToast: Bool = false
 
     private var filteredRecords: [StudyRecord] {
         store.records.filter { rec in
             if let modeFilter, rec.mode != modeFilter { return false }
             if let categoryFilter, rec.category != categoryFilter { return false }
+            if let subModuleFilter, rec.effectiveSubModule != subModuleFilter { return false }
             if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                 let q = searchText.lowercased()
+                let matchSub = rec.effectiveSubModule?.lowercased().contains(q) ?? false
                 if !rec.title.lowercased().contains(q)
                     && !rec.note.lowercased().contains(q)
-                    && !rec.category.rawValue.lowercased().contains(q) {
+                    && !rec.category.rawValue.lowercased().contains(q)
+                    && !matchSub {
                     return false
                 }
             }
             return true
         }
+    }
+
+    private var availableSubModuleFilters: [String] {
+        guard let cat = categoryFilter else { return [] }
+        let existing = Set(store.records.filter { $0.category == cat }.compactMap(\.effectiveSubModule))
+        var list = cat.subModules.filter { existing.contains($0) }
+        for item in existing where !list.contains(item) {
+            list.append(item)
+        }
+        return list
     }
 
     private var todayTotalSeconds: TimeInterval {
@@ -70,12 +86,28 @@ struct HistoryStatsView: View {
         }
     }
 
+    // MARK: - Hierarchical Module & Sub-Module Stats
+
+    private struct SubModuleStat: Identifiable {
+        let id: String
+        let name: String
+        let count: Int
+        let totalMinutes: Double
+        let correctCount: Int
+        let answeredTotalCount: Int
+        let avgAccuracy: Double?
+        let avgPerQuestion: TimeInterval?
+    }
+
     private struct ModuleSummary: Identifiable {
         let id: ModuleCategory
         let count: Int
         let totalMinutes: Double
+        let correctCount: Int
+        let answeredTotalCount: Int
         let avgAccuracy: Double?
         let avgPerQuestion: TimeInterval?
+        let subModules: [SubModuleStat]
     }
 
     private var moduleSummaries: [ModuleSummary] {
@@ -90,12 +122,49 @@ struct HistoryStatsView: View {
             }
             let sumC = accPairs.map(\.0).reduce(0, +)
             let sumT = accPairs.map(\.1).reduce(0, +)
+
+            // Group child sub-modules
+            let subGrouped = Dictionary(grouping: list) { rec -> String in
+                rec.effectiveSubModule ?? "未分类"
+            }
+            let subStats: [SubModuleStat] = subGrouped.compactMap { subName, subList in
+                guard subName != "未分类" || subGrouped.count > 1 else { return nil }
+                let subSec = subList.map(\.actualDurationSeconds).reduce(0, +)
+                let subQ = subList.map(\.totalQuestions).reduce(0, +)
+                let subAccPairs = subList.compactMap { r -> (Int, Int)? in
+                    guard let c = r.correctQuestions, r.totalQuestions > 0 else { return nil }
+                    return (c, r.totalQuestions)
+                }
+                let sC = subAccPairs.map(\.0).reduce(0, +)
+                let sT = subAccPairs.map(\.1).reduce(0, +)
+                return SubModuleStat(
+                    id: "\(cat.rawValue)-\(subName)",
+                    name: subName,
+                    count: subList.count,
+                    totalMinutes: subSec / 60.0,
+                    correctCount: sC,
+                    answeredTotalCount: sT,
+                    avgAccuracy: sT > 0 ? Double(sC) / Double(sT) : nil,
+                    avgPerQuestion: subQ > 0 ? subSec / Double(subQ) : nil
+                )
+            }
+            .sorted { lhs, rhs in
+                // Sort by lowest accuracy first if both have accuracy? Better: by practice volume descending for stability
+                if lhs.answeredTotalCount != rhs.answeredTotalCount {
+                    return lhs.answeredTotalCount > rhs.answeredTotalCount
+                }
+                return lhs.totalMinutes > rhs.totalMinutes
+            }
+
             return ModuleSummary(
                 id: cat,
                 count: list.count,
                 totalMinutes: totalSec / 60.0,
+                correctCount: sumC,
+                answeredTotalCount: sumT,
                 avgAccuracy: sumT > 0 ? Double(sumC) / Double(sumT) : nil,
-                avgPerQuestion: totalQ > 0 ? totalSec / Double(totalQ) : nil
+                avgPerQuestion: totalQ > 0 ? totalSec / Double(totalQ) : nil,
+                subModules: subStats
             )
         }
         .sorted { $0.totalMinutes > $1.totalMinutes }
@@ -103,21 +172,21 @@ struct HistoryStatsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 22) {
+            VStack(spacing: 20) {
                 // Single Flat KPI Strip
                 summaryStrip
 
-                // Charts Row
-                HStack(alignment: .top, spacing: 16) {
-                    weeklyChartCard
-                    moduleBreakdownCard
-                }
+                // Hierarchical Module & Sub-Module Accuracy Board
+                moduleAccuracyBoard
+
+                // 7-Day Trend Chart
+                weeklyChartCard
 
                 // Records List
                 recordsSection
             }
             .padding(24)
-            .frame(maxWidth: 1080)
+            .frame(maxWidth: 1040)
             .frame(maxWidth: .infinity)
         }
         .overlay(alignment: .bottomTrailing) {
@@ -135,6 +204,11 @@ struct HistoryStatsView: View {
                 )
                 .padding(20)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .sheet(item: $editingRecord) { record in
+            EditRecordSheet(record: record) { updated in
+                store.updateRecord(updated)
             }
         }
     }
@@ -169,11 +243,214 @@ struct HistoryStatsView: View {
         .frame(maxWidth: .infinity)
     }
 
+    // MARK: - Hierarchical Module & Sub-Module Accuracy Board
+
+    private var moduleAccuracyBoard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("大模块与子模块正确率")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Spacer()
+                HStack(spacing: 12) {
+                    legendDot(color: .green, text: "≥75%")
+                    legendDot(color: .orange, text: "60%-74%")
+                    legendDot(color: .red, text: "<60%")
+                }
+            }
+
+            if moduleSummaries.isEmpty {
+                Text("完成练习并填入答对题数后，这里会自动统计各大模块与子模块正确率")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(moduleSummaries) { item in
+                        moduleAccuracyGroup(item)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.03))
+        )
+    }
+
+    private func legendDot(color: Color, text: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+        }
+    }
+
+    private func moduleAccuracyGroup(_ item: ModuleSummary) -> some View {
+        let isCollapsed = collapsedCategoryStats.contains(item.id)
+        let hasSubs = !item.subModules.isEmpty
+
+        return VStack(spacing: 0) {
+            // Parent Big Module Row
+            HStack(spacing: 10) {
+                Button {
+                    guard hasSubs else { return }
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        if isCollapsed {
+                            collapsedCategoryStats.remove(item.id)
+                        } else {
+                            collapsedCategoryStats.insert(item.id)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(item.id.color)
+                            .frame(width: 8, height: 8)
+                        Text(item.id.rawValue)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text("×\(item.count)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        if hasSubs {
+                            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if let avgQ = item.avgPerQuestion {
+                    Text(TimeFormatterUtil.formatPerQuestion(avgQ))
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 78, alignment: .trailing)
+                }
+
+                Text("\(Int(item.totalMinutes.rounded()))分")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .trailing)
+
+                accuracyBarCell(
+                    accuracy: item.avgAccuracy,
+                    correct: item.correctCount,
+                    total: item.answeredTotalCount,
+                    isBold: true
+                )
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            // Child Sub-Module Rows
+            if hasSubs && !isCollapsed {
+                Divider().opacity(0.4).padding(.horizontal, 12)
+                VStack(spacing: 0) {
+                    ForEach(Array(item.subModules.enumerated()), id: \.element.id) { idx, sub in
+                        HStack(spacing: 10) {
+                            HStack(spacing: 7) {
+                                Rectangle()
+                                    .fill(item.id.color.opacity(0.35))
+                                    .frame(width: 2, height: 14)
+                                Text(sub.name)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.88))
+                                Text("×\(sub.count)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.leading, 16)
+
+                            Spacer()
+
+                            if let avgQ = sub.avgPerQuestion {
+                                Text(TimeFormatterUtil.formatPerQuestion(avgQ))
+                                    .font(.system(size: 11).monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 78, alignment: .trailing)
+                            }
+
+                            Text("\(Int(sub.totalMinutes.rounded()))分")
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 48, alignment: .trailing)
+
+                            accuracyBarCell(
+                                accuracy: sub.avgAccuracy,
+                                correct: sub.correctCount,
+                                total: sub.answeredTotalCount,
+                                isBold: false
+                            )
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7.5)
+
+                        if idx < item.subModules.count - 1 {
+                            Divider().opacity(0.25).padding(.leading, 36)
+                        }
+                    }
+                }
+                .padding(.bottom, 4)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor).opacity(0.65))
+        )
+    }
+
+    private func accuracyBarCell(accuracy: Double?, correct: Int, total: Int, isBold: Bool) -> some View {
+        HStack(spacing: 8) {
+            if let acc = accuracy {
+                let color = accuracyColor(acc)
+                Text("\(correct)/\(total)")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 46, alignment: .trailing)
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.07))
+                            .frame(height: 5)
+                        Capsule()
+                            .fill(color)
+                            .frame(width: geo.size.width * min(1.0, max(0.0, acc)), height: 5)
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+                .frame(width: 74, height: 14)
+
+                Text(String(format: "%.1f%%", acc * 100))
+                    .font(.system(size: isBold ? 13 : 12, weight: isBold ? .bold : .semibold).monospacedDigit())
+                    .foregroundStyle(color)
+                    .frame(width: 48, alignment: .trailing)
+            } else {
+                Text("--")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 184, alignment: .trailing)
+            }
+        }
+    }
+
+    private func accuracyColor(_ acc: Double) -> Color {
+        if acc >= 0.75 { return .green }
+        if acc >= 0.60 { return .orange }
+        return .red
+    }
+
     // MARK: - Weekly Chart
 
     private var weeklyChartCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("近 7 天时长（分钟）")
+        VStack(alignment: .leading, spacing: 10) {
+            Text("近 7 天刷题时长（分钟）")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.secondary)
 
@@ -188,68 +465,7 @@ struct HistoryStatsView: View {
             .chartYAxis {
                 AxisMarks(position: .leading)
             }
-            .frame(height: 150)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.03))
-        )
-    }
-
-    // MARK: - Module Breakdown
-
-    private var moduleBreakdownCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("分模块统计")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            if moduleSummaries.isEmpty {
-                VStack {
-                    Spacer()
-                    Text("暂无数据")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, minHeight: 150)
-            } else {
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(moduleSummaries) { item in
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(item.id.color)
-                                    .frame(width: 6, height: 6)
-                                Text(item.id.rawValue)
-                                    .font(.system(size: 12.5))
-                                Text("×\(item.count)")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.tertiary)
-                                Spacer()
-                                if let avgQ = item.avgPerQuestion {
-                                    Text(TimeFormatterUtil.formatPerQuestion(avgQ))
-                                        .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                if let acc = item.avgAccuracy {
-                                    Text(String(format: "%.0f%%", acc * 100))
-                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(.green)
-                                        .frame(width: 36, alignment: .trailing)
-                                }
-                                Text("\(Int(item.totalMinutes.rounded()))分")
-                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                    .frame(width: 40, alignment: .trailing)
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
-                .frame(height: 150)
-            }
+            .frame(height: 128)
         }
         .padding(16)
         .frame(maxWidth: .infinity)
@@ -276,20 +492,34 @@ struct HistoryStatsView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 100)
+                .frame(width: 96)
 
-                Picker("分类", selection: $categoryFilter) {
-                    Text("全部分类").tag(ModuleCategory?.none)
+                Picker("大模块", selection: $categoryFilter) {
+                    Text("全部大模块").tag(ModuleCategory?.none)
                     ForEach(ModuleCategory.allCases) { cat in
                         Text(cat.rawValue).tag(ModuleCategory?.some(cat))
                     }
                 }
                 .labelsHidden()
                 .frame(width: 108)
+                .onChange(of: categoryFilter) { _, _ in
+                    subModuleFilter = nil
+                }
+
+                if !availableSubModuleFilters.isEmpty {
+                    Picker("子模块", selection: $subModuleFilter) {
+                        Text("全部子模块").tag(String?.none)
+                        ForEach(availableSubModuleFilters, id: \.self) { sub in
+                            Text(sub).tag(String?.some(sub))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 108)
+                }
 
                 TextField("搜索…", text: $searchText)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 140)
+                    .frame(width: 132)
 
                 Button {
                     if store.exportRecordsToCSV() {
@@ -343,6 +573,16 @@ struct HistoryStatsView: View {
                     HStack(spacing: 6) {
                         Text(record.title)
                             .font(.system(size: 13.5, weight: .medium))
+
+                        if let sub = record.effectiveSubModule {
+                            Text(sub)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(record.category.color)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(record.category.color.opacity(0.12)))
+                        }
+
                         if record.isOvertime {
                             Text("超时")
                                 .font(.system(size: 10, weight: .medium))
@@ -372,11 +612,16 @@ struct HistoryStatsView: View {
 
                 Spacer()
 
-                if let acc = record.accuracy {
-                    Text(String(format: "%.0f%%", acc * 100))
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(acc >= 0.75 ? .green : (acc >= 0.6 ? .orange : .red))
-                        .frame(width: 44, alignment: .trailing)
+                if let acc = record.accuracy, let correct = record.correctQuestions {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(String(format: "%.0f%%", acc * 100))
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(accuracyColor(acc))
+                        Text("\(correct)/\(record.totalQuestions)")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(minWidth: 46, alignment: .trailing)
                 }
 
                 Text(TimeFormatterUtil.formatClock(record.actualDurationSeconds, alwaysShowHours: record.actualDurationSeconds >= 3600))
@@ -397,9 +642,23 @@ struct HistoryStatsView: View {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help(isExpanded ? "收起详情" : "展开详情")
                 }
+
+                Button {
+                    editingRecord = record
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("编辑记录（修改子模块、题数、答对数、时长或备注）")
 
                 Button {
                     store.deleteRecord(record)
@@ -408,6 +667,7 @@ struct HistoryStatsView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("删除")

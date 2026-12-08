@@ -8,6 +8,7 @@ struct FinishSessionSheet: View {
     let draft: PendingSessionDraft
 
     @State private var title: String
+    @State private var subModule: String
     @State private var totalQuestionsText: String
     @State private var correctQuestionsText: String = ""
     @State private var note: String = ""
@@ -15,6 +16,7 @@ struct FinishSessionSheet: View {
     init(draft: PendingSessionDraft) {
         self.draft = draft
         _title = State(initialValue: draft.title)
+        _subModule = State(initialValue: draft.subModule ?? draft.category.defaultSubModule)
         _totalQuestionsText = State(initialValue: draft.totalQuestions > 0 ? "\(draft.totalQuestions)" : "")
     }
 
@@ -81,12 +83,29 @@ struct FinishSessionSheet: View {
 
                     // Input Fields
                     VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("本次练习名称")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            TextField("例如：2025国考地市级真题 / 粉笔资料专项", text: $title)
-                                .textFieldStyle(.roundedBorder)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("本次练习名称")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                TextField("例如：2025国考地市级真题 / 粉笔资料专项", text: $title)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+
+                            if draft.mode == .moduleDrill {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("子模块")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                    Picker("", selection: $subModule) {
+                                        ForEach(draft.category.subModules, id: \.self) { sub in
+                                            Text(sub).tag(sub)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 126)
+                                }
+                            }
                         }
 
                         HStack(spacing: 14) {
@@ -222,6 +241,7 @@ struct FinishSessionSheet: View {
             title: finalTitle,
             mode: draft.mode,
             category: draft.category,
+            subModule: draft.mode == .moduleDrill ? subModule : nil,
             direction: draft.direction,
             targetDurationSeconds: draft.targetDurationSeconds,
             actualDurationSeconds: draft.actualDurationSeconds,

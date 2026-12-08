@@ -20,6 +20,7 @@ struct PendingSessionDraft: Identifiable {
     var title: String
     var mode: PracticeMode
     var category: ModuleCategory
+    var subModule: String?
     var direction: TimerCountDirection
     var targetDurationSeconds: TimeInterval
     var actualDurationSeconds: TimeInterval
@@ -35,6 +36,7 @@ final class TimerEngine: ObservableObject {
     @Published var direction: TimerCountDirection = .countdown
     @Published var targetMinutes: Int = 120
     @Published var targetQuestions: Int = 135
+    @Published var selectedSubModule: String = "综合"
     @Published var customSessionTitle: String = ""
 
     // Settings
@@ -114,7 +116,13 @@ final class TimerEngine: ObservableObject {
 
     var sessionDisplayTitle: String {
         let trimmed = customSessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? activePreset.name : trimmed
+        if !trimmed.isEmpty { return trimmed }
+        if selectedMode == .moduleDrill {
+            return selectedSubModule == "综合" || selectedSubModule == "综合套练"
+                ? activePreset.name
+                : "\(activePreset.name) · \(selectedSubModule)"
+        }
+        return activePreset.name
     }
 
     var isStopwatchMode: Bool {
@@ -152,6 +160,7 @@ final class TimerEngine: ObservableObject {
         direction = preset.mode == .moduleDrill ? .stopwatch : preset.defaultDirection
         targetMinutes = preset.durationMinutes
         targetQuestions = preset.questionCount
+        selectedSubModule = preset.category.defaultSubModule
         customSessionTitle = ""
         resetInternalState()
     }
@@ -304,6 +313,7 @@ final class TimerEngine: ObservableObject {
             title: sessionDisplayTitle,
             mode: selectedMode,
             category: activePreset.category,
+            subModule: selectedMode == .moduleDrill ? selectedSubModule : nil,
             direction: direction,
             targetDurationSeconds: direction == .countdown ? targetSeconds : 0,
             actualDurationSeconds: max(1, elapsedSeconds),

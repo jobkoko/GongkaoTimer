@@ -107,47 +107,70 @@ struct TimerWorkspaceView: View {
                 VStack(spacing: 0) {
                     Spacer(minLength: 20)
 
-                    // 1. Minimal Session Title + Click-to-Tune Pill
-                    VStack(spacing: 8) {
+                    // 1. Minimal Session Title + Sub-module/Count Selector
+                    VStack(spacing: 10) {
                         HStack(spacing: 8) {
                             Circle()
                                 .fill(engine.activePreset.category.color)
                                 .frame(width: 7, height: 7)
 
-                            TextField("", text: $engine.customSessionTitle, prompt: Text(engine.activePreset.name).foregroundColor(.primary))
+                            TextField("", text: $engine.customSessionTitle, prompt: Text(engine.sessionDisplayTitle).foregroundColor(.primary))
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 16, weight: .medium))
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
 
-                        // Compact Settings Pill (click to adjust duration / questions / direction)
-                        Button {
-                            if engine.runState == .idle {
-                                showQuickConfigPopover.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(configSummaryText)
-                                    .font(.system(size: 12).monospacedDigit())
-                                if engine.runState == .idle {
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 9, weight: .semibold))
-                                }
-                            }
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(Color.primary.opacity(0.05))
+                        if engine.selectedMode == .moduleDrill && engine.runState == .idle {
+                            // Scrollable two-column wheel selector for Sub-module & Question count
+                            ModuleDrillWheelSelector(
+                                category: engine.activePreset.category,
+                                selectedSubModule: $engine.selectedSubModule,
+                                questionCount: $engine.targetQuestions
                             )
-                        }
-                        .buttonStyle(.plain)
-                        .popover(isPresented: $showQuickConfigPopover, arrowEdge: .bottom) {
-                            quickConfigPopover
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+
+                            Button {
+                                showQuickConfigPopover.toggle()
+                            } label: {
+                                Text("自定义题数")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .popover(isPresented: $showQuickConfigPopover, arrowEdge: .bottom) {
+                                quickConfigPopover
+                            }
+                        } else {
+                            // Compact Settings Pill (Exam Paper mode or while Timer is active)
+                            Button {
+                                if engine.runState == .idle {
+                                    showQuickConfigPopover.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(configSummaryText)
+                                        .font(.system(size: 12).monospacedDigit())
+                                    if engine.runState == .idle {
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 9, weight: .semibold))
+                                    }
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule()
+                                        .fill(Color.primary.opacity(0.05))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .popover(isPresented: $showQuickConfigPopover, arrowEdge: .bottom) {
+                                quickConfigPopover
+                            }
                         }
                     }
+                    .animation(.easeInOut(duration: 0.2), value: engine.runState == .idle)
 
                     Spacer(minLength: 18)
 
@@ -333,7 +356,8 @@ struct TimerWorkspaceView: View {
 
     private var configSummaryText: String {
         if engine.selectedMode == .moduleDrill {
-            return engine.targetQuestions > 0 ? "秒表 · \(engine.targetQuestions) 题" : "秒表计时"
+            let sub = engine.selectedSubModule
+            return engine.targetQuestions > 0 ? "秒表 · \(sub) · \(engine.targetQuestions) 题" : "秒表 · \(sub)"
         }
         var parts: [String] = [engine.direction.rawValue]
         if engine.direction == .countdown {
